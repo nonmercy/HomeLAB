@@ -1,43 +1,169 @@
-#!/bin/bash
+#!/usr/bin/env bash
+# Instalace tmux + TPM + pluginu (sensible, resurrect, continuum) a vlastni konfigurace.
+# Script je idempotentni: lze ho spustit opakovane, .tmux.conf se pokazde prepise
+# (puvodni se zalohuje), nic se neduplikuje.
+set -euo pipefail
 
-# Instalace Tmux
-sudo apt install tmux
+TMUX_CONF="$HOME/.tmux.conf"
+TPM_DIR="$HOME/.tmux/plugins/tpm"
 
-# Instalace TPM, pokud jeste neni nainstalovan
-if [ ! -d "$HOME/.tmux/plugins/tpm" ]; then
-    echo "Instaluji TPM (Tmux Plugin Manager)..."
-    git clone https://github.com/tmux-plugins/tpm ~/.tmux/plugins/tpm
+# --- 1. Balicky -------------------------------------------------------------
+need_pkgs=()
+command -v tmux >/dev/null 2>&1 || need_pkgs+=(tmux)
+command -v git  >/dev/null 2>&1 || need_pkgs+=(git)
+
+if [ ${#need_pkgs[@]} -gt 0 ]; then
+    echo "Instaluji: ${need_pkgs[*]}"
+    sudo apt-get update
+    sudo apt-get install -y "${need_pkgs[@]}"
 else
-    echo "TPM (Tmux Plugin Manager) je jiz nainstalovan."
+    echo "tmux i git jsou jiz nainstalovany ($(tmux -V))."
 fi
 
-# Konfigurace .tmux.conf pro pluginy
-TMUX_CONF="$HOME/.tmux.conf"
+# --- 2. TPM -----------------------------------------------------------------
+if [ ! -d "$TPM_DIR" ]; then
+    echo "Instaluji TPM (Tmux Plugin Manager)..."
+    git clone --depth 1 https://github.com/tmux-plugins/tpm "$TPM_DIR"
+else
+    echo "TPM je jiz nainstalovan."
+fi
 
-echo "Pridavam konfiguraci pluginu do $TMUX_CONF..."
+# --- 3. Konfigurace ---------------------------------------------------------
+if [ -f "$TMUX_CONF" ]; then
+    backup="$TMUX_CONF.bak.$(date +%Y%m%d-%H%M%S)"
+    cp "$TMUX_CONF" "$backup"
+    echo "Puvodni konfigurace zalohovana do $backup"
+fi
 
-# Pridani konfigurace do .tmux.conf
-{
-    echo "# Nastaveni TPM"
-    echo "set -g @plugin 'tmux-plugins/tpm'"
-    echo "set -g @plugin 'tmux-plugins/tmux-sensible'"
-    echo "set -g @plugin 'tmux-plugins/tmux-resurrect'"
-    echo "set -g @plugin 'tmux-plugins/tmux-continuum'"
-    echo ""
-    echo "# Nastaveni automatickeho ukladani a obnovovani s tmux-continuum"
-    echo "set -g @continuum-restore 'on'"
-    echo "set -g @continuum-save-interval '15'"
-    echo ""
-    echo "# Inicializace TPM"
-    echo "run '~/.tmux/plugins/tpm/tpm'"
-} >> "$TMUX_CONF"
+cat > "$TMUX_CONF" <<'EOF'
+# ===================== Zakladni nastaveni =====================
+set -g default-terminal "xterm-256color"
+set -g status-keys vi
 
-echo "Konfigurace byla pridana do $TMUX_CONF. Restartujte tmux nebo nactete novou konfiguraci."
+# Prefix: C-j (hlavni) a C-f (alternativni); puvodni C-b se uvolni
+unbind-key C-b
+set-option -g prefix C-j
+set-option -g prefix2 C-f
+bind-key C-j send-prefix
 
-# Nacteni konfigurace a instalace pluginu (musi byt provedeno rucne v tmux session)
-echo "Pro dokonceni instalace pluginu restartujte tmux a ve tmux session stisknete prefixovou klavesu (vychozi Ctrl+b) a pote I (velke i) pro instalaci pluginu."
+# Cislovani oken a panelu od 1
+set -g base-index 1
+set-window-option -g pane-base-index 1
 
-# Instrukce pro pouzivani Tmux Resurrect, Tmux Continuum a Tmux Sensible
-echo "Pro pouzivani Tmux Resurrect: Ulozeni session: Ctrl+b, Ctrl+s. Obnova session: Ctrl+b, Ctrl+r."
-echo "Tmux Continuum automaticky uklada tmux session kazdych 15 minut a obnovuje session pri spusteni tmux."
-echo "Tmux Sensible poskytuje rozumne vychozi nastaveni pro tmux."
+# ===================== Klavesy =====================
+# Alt+sipky: prepinani panelu bez prefixu
+bind -n M-Left  select-pane -L
+bind -n M-Right select-pane -R
+bind -n M-Up    select-pane -U
+bind -n M-Down  select-pane -D
+
+# Rozdeleni okna
+bind-key v split-window -h
+bind-key h split-window -v
+
+# Shift+sipky: prepinani oken
+bind -n S-Left  previous-window
+bind -n S-Right next-window
+
+# Ctrl+Shift+sipky: preusporadani oken
+bind-key -n C-S-Left  swap-window -t -1 \; previous-window
+bind-key -n C-S-Right swap-window -t +1 \; next-window
+
+# Synchronizace panelu
+bind-key y set-window-option synchronize-panes \; display-message "synchronize mode toggled."
+
+# Rychle nacteni konfigurace
+bind-key r source-file ~/.tmux.conf \; display-message "tmux.conf reloaded."
+
+# Smazani historie
+bind-key L clear-history
+
+# Copy/paste ve vi stylu
+setw -g mode-keys vi
+unbind p
+bind p paste-buffer
+bind-key -T copy-mode-vi 'v' send -X begin-selection
+bind-key -T copy-mode-vi 'y' send -X copy-selection-and-cancel
+
+# Mys
+set -g mouse on
+
+# ===================== Chovani =====================
+set-option -g display-time 3000
+set-option -g display-panes-time 3000
+
+set-window-option -g automatic-rename on
+set-option -g set-titles on
+
+# Sipky funguji hned po prepnuti okna
+set-option -g repeat-time 0
+
+# Zadne zpozdeni klavesy Escape
+set -sg escape-time 0
+
+# Aktivita v okne: obarvit zalozku, bez zvonku a bez vyskakovaci hlasky
+setw -g monitor-activity on
+setw -g monitor-silence 0
+setw -g monitor-bell off
+set -g visual-activity off
+
+# ===================== Vzhled =====================
+set-window-option -g window-status-current-style bold,bg=green,fg=colour234
+set-window-option -g window-status-style fg=green
+set -g window-status-activity-style bold,bg=colour234,fg=white
+set-option -g message-style bg=colour237,fg=colour231
+set-option -g pane-border-style fg=colour36
+set-option -g pane-active-border-style fg=green
+
+# Status bar
+set -g status-justify centre
+set -g status-bg black
+set -g status-fg green
+set -g status-interval 60
+set -g status-left-length 50
+set -g status-left "#[bg=green]💻#[fg=colour234,bold] #H#[bg=colour34]#[bg=green,nobold]#[fg=colour234] [#S] "
+set -g status-right '#[bg=green] 🕔 #[fg=colour234,bold]%H:%M '
+
+# ===================== Pluginy (TPM) =====================
+set -g @plugin 'tmux-plugins/tpm'
+set -g @plugin 'tmux-plugins/tmux-sensible'
+set -g @plugin 'tmux-plugins/tmux-resurrect'
+set -g @plugin 'tmux-plugins/tmux-continuum'
+
+# Automaticke ukladani (kazdych 15 min) a obnova session pri startu
+set -g @continuum-restore 'on'
+set -g @continuum-save-interval '15'
+
+# Inicializace TPM - musi byt uplne na konci souboru
+run '~/.tmux/plugins/tpm/tpm'
+EOF
+
+echo "Konfigurace zapsana do $TMUX_CONF"
+
+# --- 4. Instalace pluginu (bez nutnosti mackat prefix + I) ------------------
+echo "Instaluji pluginy..."
+if "$TPM_DIR/bin/install_plugins"; then
+    echo "Pluginy nainstalovany."
+else
+    echo "Automaticka instalace pluginu selhala - v tmux stisknete prefix (Ctrl+j) a pak I (velke i)."
+fi
+
+# Pokud tmux uz bezi, nacti novou konfiguraci
+if tmux info >/dev/null 2>&1; then
+    tmux source-file "$TMUX_CONF" && echo "Konfigurace nactena do bezici tmux session."
+fi
+
+cat <<'EOF'
+
+Hotovo. Prehled:
+  Prefix:              Ctrl+j  (alternativne Ctrl+f)
+  Rozdelit okno:       prefix v (vedle sebe), prefix h (pod sebe)
+  Prepnout panel:      Alt+sipky
+  Prepnout okno:       Shift+sipky
+  Presunout okno:      Ctrl+Shift+sipky
+  Sync panelu:         prefix y
+  Reload konfigurace:  prefix r
+  Resurrect ulozit:    prefix Ctrl+s
+  Resurrect obnovit:   prefix Ctrl+r
+  Continuum uklada session kazdych 15 minut a obnovi je pri startu tmux.
+EOF
